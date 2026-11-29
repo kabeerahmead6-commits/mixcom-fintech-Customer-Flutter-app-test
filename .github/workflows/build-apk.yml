@@ -29,7 +29,7 @@ jobs:
       - name: Ensure Android platform files exist
         run: |
           if [ ! -d "android" ]; then
-            flutter create . --platforms=android
+            flutter create . --project-name mixcom_customer_pay --org com.mixcom --platforms=android
           fi
 
       - name: Install dependencies
