@@ -5,8 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 // === உங்கள் Backend URL மற்றும் Public Key-ஐ இங்கே நிரப்பவும் ===
-const String kBackendBaseUrl = 'https://YOUR_PROJECT_ID.supabase.co';
-const String kBackendPublicKey = 'YOUR_SUPABASE_ANON_KEY';
+const String kBackendBaseUrl = 'https://bwowvsrcehixusbkhctv.supabase.co';
+const String kBackendPublicKey = 'sb_publishable_ohZfbMRrAR2GwR-GtytDhA_WZ0ZknTK';
 const String kDefaultCustomerId = 'MXC-300001';
 const double kGoldRatePerGram = 7850.0;
 
