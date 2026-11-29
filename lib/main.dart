@@ -1,0 +1,1136 @@
+import 'dart:convert';
+import 'dart:math';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+
+// === உங்கள் Backend URL மற்றும் Public Key-ஐ இங்கே நிரப்பவும் ===
+const String kBackendBaseUrl = 'https://YOUR_PROJECT_ID.supabase.co';
+const String kBackendPublicKey = 'YOUR_SUPABASE_ANON_KEY';
+const String kDefaultCustomerId = 'MXC-300001';
+const double kGoldRatePerGram = 7850.0;
+
+const Color kRoyalBlue = Color(0xFF1D3587);
+const Color kDeepBlue = Color(0xFF0E236B);
+const Color kBrandRed = Color(0xFFD32F2F);
+const Color kSoftBg = Color(0xFFF5F6FA);
+const Color kVipGold = Color(0xFFD4AF37);
+const Color kSuccessGreen = Color(0xFF2E7D32);
+
+String buildVirtualAccountNumber(String phone, String customerId) {
+  final digitsOnly = phone.replaceAll(RegExp(r'\D'), '');
+  if (digitsOnly.length >= 6) {
+    return 'MXVA01${digitsOnly.substring(digitsOnly.length - 6)}';
+  }
+  final idDigits = customerId.replaceAll(RegExp(r'\D'), '').padLeft(6, '0');
+  return 'MXVA01$idDigits';
+}
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const MixcomCustomerApp());
+}
+
+class MixcomCustomerApp extends StatelessWidget {
+  const MixcomCustomerApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'MiXCOM Pay',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        useMaterial3: true,
+        colorScheme: ColorScheme.fromSeed(seedColor: kRoyalBlue),
+        scaffoldBackgroundColor: kSoftBg,
+      ),
+      home: const CustomerEntryGate(),
+    );
+  }
+}
+
+class VirtualBankAccount {
+  final String customerId;
+  final String fullName;
+  final String phone;
+  final String accountNumber;
+  final String ifsc;
+  final String upiId;
+  final String providerTag;
+  final String status;
+
+  const VirtualBankAccount({
+    required this.customerId,
+    required this.fullName,
+    required this.phone,
+    required this.accountNumber,
+    required this.ifsc,
+    required this.upiId,
+    this.providerTag = 'EKO-CONNECTED',
+    this.status = 'ACTIVE',
+  });
+}
+
+class CustomerTxn {
+  final String refId;
+  final String category;
+  final String title;
+  final double amount;
+  final String txnType; // CREDIT or DEBIT
+  final String status;
+
+  const CustomerTxn({
+    required this.refId,
+    required this.category,
+    required this.title,
+    required this.amount,
+    required this.txnType,
+    this.status = 'SUCCESS',
+  });
+}
+
+class CustomerBackend {
+  static Map<String, String> get _headers => {
+        'apikey': kBackendPublicKey,
+        'Authorization': 'Bearer $kBackendPublicKey',
+        'Content-Type': 'application/json',
+      };
+
+  static Future<VirtualBankAccount> ensureVirtualAccount({
+    required String customerId,
+    required String fullName,
+    required String phone,
+  }) async {
+    final vaNo = buildVirtualAccountNumber(phone, customerId);
+    const ifsc = 'ICIC0000104';
+    final cleanHandle = customerId.toLowerCase().replaceAll('-', '');
+    final upi = '$cleanHandle@mixcompay';
+
+    try {
+      await http.post(
+        Uri.parse('$kBackendBaseUrl/rest/v1/customer_virtual_accounts?on_conflict=customer_id'),
+        headers: {
+          ..._headers,
+          'Prefer': 'resolution=ignore-duplicates,return=minimal',
+        },
+        body: jsonEncode({
+          'customer_id': customerId,
+          'full_name': fullName,
+          'phone': phone,
+          'virtual_account_no': vaNo,
+          'ifsc_code': ifsc,
+          'virtual_upi_id': upi,
+          'provider_tag': 'EKO-CONNECTED',
+          'status': 'ACTIVE',
+        }),
+      );
+
+      final res = await http.get(
+        Uri.parse('$kBackendBaseUrl/rest/v1/customer_virtual_accounts?customer_id=eq.$customerId&select=*'),
+        headers: _headers,
+      );
+
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final List data = jsonDecode(res.body);
+        if (data.isNotEmpty) {
+          final row = data.first as Map<String, dynamic>;
+          return VirtualBankAccount(
+            customerId: (row['customer_id'] ?? customerId).toString(),
+            fullName: (row['full_name'] ?? fullName).toString(),
+            phone: (row['phone'] ?? phone).toString(),
+            accountNumber: (row['virtual_account_no'] ?? vaNo).toString(),
+            ifsc: (row['ifsc_code'] ?? ifsc).toString(),
+            upiId: (row['virtual_upi_id'] ?? upi).toString(),
+            providerTag: (row['provider_tag'] ?? 'EKO-CONNECTED').toString(),
+            status: (row['status'] ?? 'ACTIVE').toString(),
+          );
+        }
+      }
+    } catch (_) {}
+
+    return VirtualBankAccount(
+      customerId: customerId,
+      fullName: fullName,
+      phone: phone,
+      accountNumber: vaNo,
+      ifsc: ifsc,
+      upiId: upi,
+    );
+  }
+
+  static Future<(double, double)> fetchWalletAndGold(String customerId) async {
+    double balance = 0.0;
+    double grams = 0.0;
+
+    try {
+      final wRes = await http.get(
+        Uri.parse('$kBackendBaseUrl/rest/v1/wallets?user_id=eq.$customerId&select=balance'),
+        headers: _headers,
+      );
+      if (wRes.statusCode >= 200 && wRes.statusCode < 300) {
+        final List wData = jsonDecode(wRes.body);
+        if (wData.isNotEmpty) {
+          balance = double.tryParse((wData.first['balance'] ?? 0).toString()) ?? 0.0;
+        }
+      }
+
+      final gRes = await http.get(
+        Uri.parse('$kBackendBaseUrl/rest/v1/customer_gold_holdings?customer_id=eq.$customerId&select=gold_grams'),
+        headers: _headers,
+      );
+      if (gRes.statusCode >= 200 && gRes.statusCode < 300) {
+        final List gData = jsonDecode(gRes.body);
+        if (gData.isNotEmpty) {
+          grams = double.tryParse((gData.first['gold_grams'] ?? 0).toString()) ?? 0.0;
+        }
+      }
+    } catch (_) {}
+
+    return (balance, grams);
+  }
+
+  static Future<void> syncWalletAndGold({
+    required String customerId,
+    required double newBalance,
+    required double newGoldGrams,
+    required CustomerTxn txn,
+  }) async {
+    try {
+      await http.post(
+        Uri.parse('$kBackendBaseUrl/rest/v1/wallets?on_conflict=user_id'),
+        headers: {
+          ..._headers,
+          'Prefer': 'resolution=merge-duplicates,return=minimal',
+        },
+        body: jsonEncode({
+          'user_id': customerId,
+          'balance': newBalance,
+        }),
+      );
+
+      await http.post(
+        Uri.parse('$kBackendBaseUrl/rest/v1/customer_gold_holdings?on_conflict=customer_id'),
+        headers: {
+          ..._headers,
+          'Prefer': 'resolution=merge-duplicates,return=minimal',
+        },
+        body: jsonEncode({
+          'customer_id': customerId,
+          'gold_grams': newGoldGrams,
+        }),
+      );
+
+      await http.post(
+        Uri.parse('$kBackendBaseUrl/rest/v1/customer_txns'),
+        headers: {
+          ..._headers,
+          'Prefer': 'return=minimal',
+        },
+        body: jsonEncode({
+          'txn_ref': txn.refId,
+          'customer_id': customerId,
+          'category': txn.category,
+          'title': txn.title,
+          'amount': txn.amount,
+          'txn_type': txn.txnType,
+          'status': txn.status,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  static Future<List<CustomerTxn>> fetchTxns(String customerId) async {
+    try {
+      final res = await http.get(
+        Uri.parse('$kBackendBaseUrl/rest/v1/customer_txns?customer_id=eq.$customerId&order=created_at.desc&limit=30'),
+        headers: _headers,
+      );
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final List list = jsonDecode(res.body);
+        return list.map((item) {
+          final row = item as Map<String, dynamic>;
+          return CustomerTxn(
+            refId: (row['txn_ref'] ?? 'TXN').toString(),
+            category: (row['category'] ?? 'BANK').toString(),
+            title: (row['title'] ?? 'Transaction').toString(),
+            amount: double.tryParse((row['amount'] ?? 0).toString()) ?? 0.0,
+            txnType: (row['txn_type'] ?? 'CREDIT').toString(),
+            status: (row['status'] ?? 'SUCCESS').toString(),
+          );
+        }).toList();
+      }
+    } catch (_) {}
+    return [];
+  }
+}
+
+class CustomerEntryGate extends StatefulWidget {
+  const CustomerEntryGate({super.key});
+
+  @override
+  State<CustomerEntryGate> createState() => _CustomerEntryGateState();
+}
+
+class _CustomerEntryGateState extends State<CustomerEntryGate> {
+  final _idCtrl = TextEditingController(text: kDefaultCustomerId);
+  final _nameCtrl = TextEditingController();
+  final _phoneCtrl = TextEditingController();
+  final _mpinCtrl = TextEditingController();
+  final _confirmMpinCtrl = TextEditingController();
+
+  String? _savedMpin;
+  bool _isLoggedIn = false;
+  bool _isUnlocked = false;
+
+  String _customerId = kDefaultCustomerId;
+  String _fullName = 'MiXCOM Customer';
+  String _phone = '';
+
+  @override
+  void dispose() {
+    _idCtrl.dispose();
+    _nameCtrl.dispose();
+    _phoneCtrl.dispose();
+    _mpinCtrl.dispose();
+    _confirmMpinCtrl.dispose();
+    super.dispose();
+  }
+
+  void _showSnack(String msg) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  void _handleLogin() {
+    final phone = _phoneCtrl.text.trim();
+    if (phone.length != 10) {
+      _showSnack('Enter 10-digit mobile number');
+      return;
+    }
+    final cid = _idCtrl.text.trim().isEmpty ? kDefaultCustomerId : _idCtrl.text.trim().toUpperCase();
+    final name = _nameCtrl.text.trim().isEmpty ? 'Customer ($cid)' : _nameCtrl.text.trim();
+
+    setState(() {
+      _customerId = cid;
+      _fullName = name;
+      _phone = phone;
+      _isLoggedIn = true;
+      _isUnlocked = false;
+      _mpinCtrl.clear();
+      _confirmMpinCtrl.clear();
+    });
+  }
+
+  void _handleMpinSubmit() {
+    final pin = _mpinCtrl.text.trim();
+    if (pin.length != 6) {
+      _showSnack('Enter 6-digit MPIN');
+      return;
+    }
+    if (_savedMpin == null) {
+      if (pin != _confirmMpinCtrl.text.trim()) {
+        _showSnack('MPIN does not match');
+        return;
+      }
+      setState(() {
+        _savedMpin = pin;
+        _isUnlocked = true;
+      });
+    } else {
+      if (pin == _savedMpin) {
+        setState(() => _isUnlocked = true);
+      } else {
+        _showSnack('Invalid MPIN');
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isLoggedIn && _isUnlocked) {
+      return CustomerHomeScreen(
+        customerId: _customerId,
+        fullName: _fullName,
+        phone: _phone,
+        onLock: () {
+          _mpinCtrl.clear();
+          setState(() => _isUnlocked = false);
+        },
+        onLogout: () {
+          _mpinCtrl.clear();
+          _confirmMpinCtrl.clear();
+          setState(() {
+            _isUnlocked = false;
+            _isLoggedIn = false;
+          });
+        },
+      );
+    }
+
+    return Scaffold(
+      body: Container(
+        width: double.infinity,
+        height: double.infinity,
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [kDeepBlue, kRoyalBlue],
+          ),
+        ),
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: kVipGold,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: const Text(
+                    'MIXCOM CONNECTED BANKING',
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.black),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                const Text(
+                  'MiXCOM Pay',
+                  style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: Colors.white),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Virtual Bank Account, 24K Gold & Instant Payments',
+                  style: TextStyle(fontSize: 12, color: Colors.white.withValues(alpha: 0.85)),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 20),
+                Card(
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                  color: Colors.white,
+                  child: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: !_isLoggedIn
+                        ? Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              TextField(
+                                controller: _idCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'Customer ID (e.g. MXC-300001)',
+                                  border: OutlineInputBorder(),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              TextField(
+                                controller: _nameCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'Your Full Name',
+                                  border: OutlineInputBorder(),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              TextField(
+                                controller: _phoneCtrl,
+                                keyboardType: TextInputType.phone,
+                                maxLength: 10,
+                                decoration: const InputDecoration(
+                                  labelText: 'Mobile Number (10 digits)',
+                                  border: OutlineInputBorder(),
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              SizedBox(
+                                width: double.infinity,
+                                height: 48,
+                                child: ElevatedButton(
+                                  onPressed: _handleLogin,
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: kBrandRed,
+                                    foregroundColor: Colors.white,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                  ),
+                                  child: const Text(
+                                    'Activate Virtual Account',
+                                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          )
+                        : Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                _savedMpin == null ? 'Set 6-Digit MPIN' : 'Enter 6-Digit MPIN',
+                                style: const TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.bold,
+                                  color: kRoyalBlue,
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              TextField(
+                                controller: _mpinCtrl,
+                                obscureText: true,
+                                keyboardType: TextInputType.number,
+                                maxLength: 6,
+                                decoration: const InputDecoration(
+                                  labelText: '6-Digit MPIN',
+                                  border: OutlineInputBorder(),
+                                ),
+                              ),
+                              if (_savedMpin == null) ...[
+                                const SizedBox(height: 10),
+                                TextField(
+                                  controller: _confirmMpinCtrl,
+                                  obscureText: true,
+                                  keyboardType: TextInputType.number,
+                                  maxLength: 6,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Confirm 6-Digit MPIN',
+                                    border: OutlineInputBorder(),
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(height: 14),
+                              SizedBox(
+                                width: double.infinity,
+                                height: 48,
+                                child: ElevatedButton(
+                                  onPressed: _handleMpinSubmit,
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: kBrandRed,
+                                    foregroundColor: Colors.white,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                  ),
+                                  child: Text(
+                                    _savedMpin == null ? 'Save MPIN' : 'Unlock',
+                                    style: const TextStyle(fontWeight: FontWeight.bold),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class CustomerHomeScreen extends StatefulWidget {
+  final String customerId;
+  final String fullName;
+  final String phone;
+  final VoidCallback onLock;
+  final VoidCallback onLogout;
+
+  const CustomerHomeScreen({
+    super.key,
+    required this.customerId,
+    required this.fullName,
+    required this.phone,
+    required this.onLock,
+    required this.onLogout,
+  });
+
+  @override
+  State<CustomerHomeScreen> createState() => _CustomerHomeScreenState();
+}
+
+class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
+  int _tabIndex = 0;
+  double _walletBalance = 0.0;
+  double _goldGrams = 0.0;
+  late VirtualBankAccount _va;
+  List<CustomerTxn> _txns = [];
+
+  final _topupCtrl = TextEditingController(text: '500');
+  final _targetCtrl = TextEditingController();
+  final _payAmtCtrl = TextEditingController();
+  final _buyGoldCtrl = TextEditingController(text: '200');
+  final _sellGoldCtrl = TextEditingController(text: '0.01');
+  String _serviceKind = 'Money Transfer';
+
+  @override
+  void initState() {
+    super.initState();
+    _va = VirtualBankAccount(
+      customerId: widget.customerId,
+      fullName: widget.fullName,
+      phone: widget.phone,
+      accountNumber: buildVirtualAccountNumber(widget.phone, widget.customerId),
+      ifsc: 'ICIC0000104',
+      upiId: '${widget.customerId.toLowerCase().replaceAll('-', '')}@mixcompay',
+    );
+    _refreshData(showToast: false);
+  }
+
+  @override
+  void dispose() {
+    _topupCtrl.dispose();
+    _targetCtrl.dispose();
+    _payAmtCtrl.dispose();
+    _buyGoldCtrl.dispose();
+    _sellGoldCtrl.dispose();
+    super.dispose();
+  }
+
+  void _showSnack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _refreshData({bool showToast = true}) async {
+    final va = await CustomerBackend.ensureVirtualAccount(
+      customerId: widget.customerId,
+      fullName: widget.fullName,
+      phone: widget.phone,
+    );
+    final (bal, grams) = await CustomerBackend.fetchWalletAndGold(widget.customerId);
+    final txns = await CustomerBackend.fetchTxns(widget.customerId);
+
+    if (!mounted) return;
+    setState(() {
+      _va = va;
+      _walletBalance = bal;
+      _goldGrams = grams;
+      _txns = txns;
+    });
+
+    if (showToast) {
+      _showSnack('Synced with cloud');
+    }
+  }
+
+  Future<bool> _applyTransaction({
+    required String category,
+    required String title,
+    required double amount,
+    required String txnType,
+    required double deltaBalance,
+    double deltaGoldGrams = 0.0,
+  }) async {
+    final nextBal = _walletBalance + deltaBalance;
+    final nextGold = _goldGrams + deltaGoldGrams;
+
+    if (nextBal < 0 || nextGold < 0) {
+      _showSnack('Insufficient balance');
+      return false;
+    }
+
+    final randPart = 100000 + Random().nextInt(899999);
+    final txn = CustomerTxn(
+      refId: 'MXT-$randPart',
+      category: category,
+      title: title,
+      amount: amount,
+      txnType: txnType,
+    );
+
+    setState(() {
+      _walletBalance = nextBal;
+      _goldGrams = nextGold;
+      _txns = [txn, ..._txns];
+    });
+
+    await CustomerBackend.syncWalletAndGold(
+      customerId: widget.customerId,
+      newBalance: nextBal,
+      newGoldGrams: nextGold,
+      txn: txn,
+    );
+    return true;
+  }
+
+  void _copyValue(String label, String val) {
+    Clipboard.setData(ClipboardData(text: val));
+    _showSnack('$label copied');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pages = [
+      _buildBankingTab(),
+      _buildGoldTab(),
+      _buildHistoryTab(),
+      _buildProfileTab(),
+    ];
+
+    return Scaffold(
+      body: SafeArea(child: pages[_tabIndex]),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _tabIndex,
+        onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.account_balance), label: 'Banking'),
+          NavigationDestination(icon: Icon(Icons.savings_outlined), label: '24K Gold'),
+          NavigationDestination(icon: Icon(Icons.receipt_long_outlined), label: 'History'),
+          NavigationDestination(icon: Icon(Icons.account_circle_outlined), label: 'Profile'),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBankingTab() {
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 24),
+      children: [
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [kDeepBlue, kRoyalBlue],
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _va.customerId,
+                        style: const TextStyle(color: kVipGold, fontWeight: FontWeight.w800, fontSize: 12),
+                      ),
+                      Text(
+                        _va.fullName,
+                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 20),
+                      ),
+                    ],
+                  ),
+                  IconButton(
+                    onPressed: () => _refreshData(showToast: true),
+                    icon: const Icon(Icons.refresh, color: Colors.white),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Text(
+                'AVAILABLE BALANCE',
+                style: TextStyle(color: Colors.white.withValues(alpha: 0.75), fontSize: 11),
+              ),
+              Text(
+                '₹ ${_walletBalance.toStringAsFixed(2)}',
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 28),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Card(
+            color: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'My Virtual Bank Account',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: kRoyalBlue),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE8F5E9),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          _va.status,
+                          style: const TextStyle(color: kSuccessGreen, fontWeight: FontWeight.bold, fontSize: 10),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text('Account No: ${_va.accountNumber}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                  Text('IFSC Code: ${_va.ifsc}', style: const TextStyle(fontSize: 13)),
+                  Text('Virtual UPI ID: ${_va.upiId}', style: const TextStyle(fontSize: 13)),
+                  Text('Engine: ${_va.providerTag}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () => _copyValue('Virtual Account No', _va.accountNumber),
+                          child: const Text('Copy A/C', style: TextStyle(fontSize: 12)),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () => _copyValue('Virtual UPI ID', _va.upiId),
+                          child: const Text('Copy UPI', style: TextStyle(fontSize: 12)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Card(
+            color: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Add Money to Virtual Account',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: kRoyalBlue),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _topupCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: 'Amount (₹)', border: OutlineInputBorder()),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 46,
+                    child: ElevatedButton(
+                      onPressed: () async {
+                        final amt = double.tryParse(_topupCtrl.text.trim()) ?? 0.0;
+                        if (amt <= 0) {
+                          _showSnack('Enter valid amount');
+                          return;
+                        }
+                        final ok = await _applyTransaction(
+                          category: 'VIRTUAL_VA',
+                          title: 'Virtual Account Top-up',
+                          amount: amt,
+                          txnType: 'CREDIT',
+                          deltaBalance: amt,
+                        );
+                        if (ok) _showSnack('₹$amt credited to account');
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: kSuccessGreen,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      child: const Text('Credit to Wallet', style: TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Card(
+            color: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Connected Payments (Transfer / Recharge / BBPS)',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: kRoyalBlue),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    children: ['Money Transfer', 'Recharge', 'BBPS'].map((kind) {
+                      return ChoiceChip(
+                        label: Text(kind, style: const TextStyle(fontSize: 11)),
+                        selected: _serviceKind == kind,
+                        onSelected: (_) => setState(() => _serviceKind = kind),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _targetCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Beneficiary A/C, Mobile, or Biller No',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _payAmtCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: 'Amount (₹)', border: OutlineInputBorder()),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 46,
+                    child: ElevatedButton(
+                      onPressed: () async {
+                        final target = _targetCtrl.text.trim();
+                        final amt = double.tryParse(_payAmtCtrl.text.trim()) ?? 0.0;
+                        if (target.isEmpty || amt <= 0) {
+                          _showSnack('Enter details and amount');
+                          return;
+                        }
+                        final ok = await _applyTransaction(
+                          category: 'CONNECTED_PAY',
+                          title: '$_serviceKind ($target)',
+                          amount: amt,
+                          txnType: 'DEBIT',
+                          deltaBalance: -amt,
+                        );
+                        if (ok) {
+                          _targetCtrl.clear();
+                          _payAmtCtrl.clear();
+                          _showSnack('$_serviceKind completed');
+                        }
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: kBrandRed,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      child: const Text('Pay Now', style: TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildGoldTab() {
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        Card(
+          color: kRoyalBlue,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('24K DIGITAL GOLD', style: TextStyle(color: kVipGold, fontWeight: FontWeight.w800, fontSize: 12)),
+                const SizedBox(height: 4),
+                Text(
+                  '${_goldGrams.toStringAsFixed(4)} g',
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 26),
+                ),
+                Text(
+                  'Rate: ₹${kGoldRatePerGram.toStringAsFixed(0)}/g • Wallet: ₹${_walletBalance.toStringAsFixed(2)}',
+                  style: TextStyle(color: Colors.white.withValues(alpha: 0.85), fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          color: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Buy 24K Gold', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: kRoyalBlue)),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _buyGoldCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'Amount in ₹', border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  height: 46,
+                  child: ElevatedButton(
+                    onPressed: () async {
+                      final rupees = double.tryParse(_buyGoldCtrl.text.trim()) ?? 0.0;
+                      if (rupees <= 0) {
+                        _showSnack('Enter valid ₹ amount');
+                        return;
+                      }
+                      final grams = rupees / kGoldRatePerGram;
+                      final ok = await _applyTransaction(
+                        category: 'GOLD_BUY',
+                        title: 'Buy 24K Gold (${grams.toStringAsFixed(4)}g)',
+                        amount: rupees,
+                        txnType: 'DEBIT',
+                        deltaBalance: -rupees,
+                        deltaGoldGrams: grams,
+                      );
+                      if (ok) _showSnack('Bought ${grams.toStringAsFixed(4)}g 24K Gold');
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: kBrandRed,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    child: const Text('Buy Gold', style: TextStyle(fontWeight: FontWeight.bold)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          color: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Sell 24K Gold', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: kRoyalBlue)),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _sellGoldCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Grams to Sell (e.g. 0.01)', border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  height: 46,
+                  child: OutlinedButton(
+                    onPressed: () async {
+                      final grams = double.tryParse(_sellGoldCtrl.text.trim()) ?? 0.0;
+                      if (grams <= 0) {
+                        _showSnack('Enter valid grams');
+                        return;
+                      }
+                      final rupees = grams * kGoldRatePerGram;
+                      final ok = await _applyTransaction(
+                        category: 'GOLD_SELL',
+                        title: 'Sell 24K Gold (${grams.toStringAsFixed(4)}g)',
+                        amount: rupees,
+                        txnType: 'CREDIT',
+                        deltaBalance: rupees,
+                        deltaGoldGrams: -grams,
+                      );
+                      if (ok) _showSnack('Sold ${grams.toStringAsFixed(4)}g gold for ₹${rupees.toStringAsFixed(2)}');
+                    },
+                    child: const Text('Sell Gold to Wallet', style: TextStyle(fontWeight: FontWeight.bold, color: kRoyalBlue)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHistoryTab() {
+    if (_txns.isEmpty) {
+      return const Center(child: Text('No transactions yet.', style: TextStyle(color: Colors.grey)));
+    }
+    return ListView.separated(
+      padding: const EdgeInsets.all(14),
+      itemCount: _txns.length,
+      separatorBuilder: (_, __) => const SizedBox(height: 10),
+      itemBuilder: (_, idx) {
+        final t = _txns[idx];
+        final isCredit = t.txnType.toUpperCase() == 'CREDIT';
+        return Card(
+          color: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          child: ListTile(
+            title: Text(t.title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+            subtitle: Text('${t.category} • ${t.refId}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+            trailing: Text(
+              '${isCredit ? '+' : '-'} ₹${t.amount.toStringAsFixed(2)}',
+              style: TextStyle(
+                color: isCredit ? kSuccessGreen : kBrandRed,
+                fontWeight: FontWeight.w800,
+                fontSize: 14,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildProfileTab() {
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
+            decoration: BoxDecoration(color: kRoyalBlue, borderRadius: BorderRadius.circular(10)),
+            child: const Text(
+              'MiXCOM Pay Customer',
+              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18),
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Card(
+          color: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Customer ID: ${_va.customerId}', style: const TextStyle(fontWeight: FontWeight.w800, color: kBrandRed)),
+                const SizedBox(height: 6),
+                Text('Name: ${_va.fullName}', style: const TextStyle(fontSize: 14)),
+                Text('Phone: ${_va.phone}', style: const TextStyle(fontSize: 13, color: Colors.grey)),
+                Text('Virtual A/C: ${_va.accountNumber}', style: const TextStyle(fontSize: 13, color: Colors.grey)),
+                Text('Virtual UPI: ${_va.upiId}', style: const TextStyle(fontSize: 13, color: Colors.grey)),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        SizedBox(
+          height: 48,
+          child: ElevatedButton.icon(
+            onPressed: widget.onLock,
+            style: ElevatedButton.styleFrom(backgroundColor: kRoyalBlue, foregroundColor: Colors.white),
+            icon: const Icon(Icons.lock_outline),
+            label: const Text('Lock App'),
+          ),
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          height: 48,
+          child: OutlinedButton.icon(
+            onPressed: widget.onLogout,
+            icon: const Icon(Icons.logout, color: kBrandRed),
+            label: const Text('Sign Out', style: TextStyle(color: kBrandRed, fontWeight: FontWeight.bold)),
+          ),
+        ),
+      ],
+    );
+  }
+}
