@@ -32,7 +32,7 @@ jobs:
       - name: Ensure Web platform files exist
         run: |
           if [ ! -d "web" ]; then
-            flutter create . --platforms=web
+            flutter create . --project-name mixcom_customer_pay --org com.mixcom --platforms=web
           fi
 
       - name: Install dependencies
