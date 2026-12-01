@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
-// === உங்கள் Backend URL மற்றும் Public Key-ஐ இங்கே நிரப்பவும் ===
+// === உங்கள் Supabase விவரங்களை இங்கே நிரப்பவும் ===
 const String kBackendBaseUrl = 'https://bwowvsrcehixusbkhctv.supabase.co';
 const String kBackendPublicKey = 'sb_publishable_ohZfbMRrAR2GwR-GtytDhA_WZ0ZknTK';
 const String kDefaultCustomerId = 'MXC-300001';
@@ -76,7 +76,7 @@ class CustomerTxn {
   final String category;
   final String title;
   final double amount;
-  final String txnType;
+  final String txnType; // CREDIT or DEBIT
   final String status;
 
   const CustomerTxn({
@@ -347,7 +347,7 @@ class _CustomerEntryGateState extends State<CustomerEntryGate> {
   @override
   Widget build(BuildContext context) {
     if (_isLoggedIn && _isUnlocked) {
-      return CustomerHomeScreen(
+      return CustomerMainShell(
         customerId: _customerId,
         fullName: _fullName,
         phone: _phone,
@@ -523,14 +523,14 @@ class _CustomerEntryGateState extends State<CustomerEntryGate> {
   }
 }
 
-class CustomerHomeScreen extends StatefulWidget {
+class CustomerMainShell extends StatefulWidget {
   final String customerId;
   final String fullName;
   final String phone;
   final VoidCallback onLock;
   final VoidCallback onLogout;
 
-  const CustomerHomeScreen({
+  const CustomerMainShell({
     super.key,
     required this.customerId,
     required this.fullName,
@@ -540,22 +540,15 @@ class CustomerHomeScreen extends StatefulWidget {
   });
 
   @override
-  State<CustomerHomeScreen> createState() => _CustomerHomeScreenState();
+  State<CustomerMainShell> createState() => _CustomerMainShellState();
 }
 
-class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
+class _CustomerMainShellState extends State<CustomerMainShell> {
   int _tabIndex = 0;
   double _walletBalance = 0.0;
   double _goldGrams = 0.0;
   late VirtualBankAccount _va;
   List<CustomerTxn> _txns = [];
-
-  final _topupCtrl = TextEditingController(text: '500');
-  final _targetCtrl = TextEditingController();
-  final _payAmtCtrl = TextEditingController();
-  final _buyGoldCtrl = TextEditingController(text: '200');
-  final _sellGoldCtrl = TextEditingController(text: '0.01');
-  String _serviceKind = 'Money Transfer';
 
   @override
   void initState() {
@@ -569,16 +562,6 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       upiId: '${widget.customerId.toLowerCase().replaceAll('-', '')}@mixcompay',
     );
     _refreshData(showToast: false);
-  }
-
-  @override
-  void dispose() {
-    _topupCtrl.dispose();
-    _targetCtrl.dispose();
-    _payAmtCtrl.dispose();
-    _buyGoldCtrl.dispose();
-    _sellGoldCtrl.dispose();
-    super.dispose();
   }
 
   void _showSnack(String msg) {
@@ -653,10 +636,278 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     _showSnack('$label copied');
   }
 
+  void _openSendMoneySheet({String initialMode = 'Bank / UPI'}) {
+    final recipientCtrl = TextEditingController();
+    final ifscOrHandleCtrl = TextEditingController(text: 'ICIC0000104');
+    final amtCtrl = TextEditingController();
+    String mode = initialMode;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Padding(
+          padding: EdgeInsets.fromLTRB(18, 18, 18, MediaQuery.of(ctx).viewInsets.bottom + 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Send Money', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: kRoyalBlue)),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                children: ['Bank / UPI', 'Mobile / Contact', 'Virtual A/C'].map((m) {
+                  return ChoiceChip(
+                    label: Text(m, style: const TextStyle(fontSize: 11)),
+                    selected: mode == m,
+                    onSelected: (_) => setSheetState(() => mode = m),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: recipientCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Account No, UPI ID, or Mobile',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: ifscOrHandleCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'IFSC / Remarks',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: amtCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'Amount (₹)', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: ElevatedButton(
+                  onPressed: () async {
+                    final target = recipientCtrl.text.trim();
+                    final amt = double.tryParse(amtCtrl.text.trim()) ?? 0.0;
+                    if (target.isEmpty || amt <= 0) {
+                      _showSnack('Enter recipient and valid amount');
+                      return;
+                    }
+                    Navigator.pop(ctx);
+                    final ok = await _applyTransaction(
+                      category: 'SEND_MONEY',
+                      title: '$mode → $target',
+                      amount: amt,
+                      txnType: 'DEBIT',
+                      deltaBalance: -amt,
+                    );
+                    if (ok) _showSnack('Sent ₹${amt.toStringAsFixed(2)} to $target');
+                  },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: kRoyalBlue,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  child: const Text('Transfer Now', style: TextStyle(fontWeight: FontWeight.bold)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openServiceSheet(String title, String hint) {
+    final numCtrl = TextEditingController();
+    final amtCtrl = TextEditingController(text: '199');
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.fromLTRB(18, 18, 18, MediaQuery.of(ctx).viewInsets.bottom + 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: kRoyalBlue)),
+            const SizedBox(height: 12),
+            TextField(
+              controller: numCtrl,
+              decoration: InputDecoration(labelText: hint, border: const OutlineInputBorder()),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: amtCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Amount (₹)', border: OutlineInputBorder()),
+            ),
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: ElevatedButton(
+                onPressed: () async {
+                  final ref = numCtrl.text.trim();
+                  final amt = double.tryParse(amtCtrl.text.trim()) ?? 0.0;
+                  if (ref.isEmpty || amt <= 0) {
+                    _showSnack('Enter details and valid amount');
+                    return;
+                  }
+                  Navigator.pop(ctx);
+                  final ok = await _applyTransaction(
+                    category: title.toUpperCase().replaceAll(' ', '_'),
+                    title: '$title • $ref',
+                    amount: amt,
+                    txnType: 'DEBIT',
+                    deltaBalance: -amt,
+                  );
+                  if (ok) _showSnack('$title completed');
+                },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: kBrandRed,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                child: const Text('Proceed to Pay', style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openAddMoneySheet() {
+    final amtCtrl = TextEditingController(text: '500');
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.fromLTRB(18, 18, 18, MediaQuery.of(ctx).viewInsets.bottom + 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Add Money via Virtual Account', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: kRoyalBlue)),
+            const SizedBox(height: 6),
+            Text('Virtual A/C: ${_va.accountNumber} • IFSC: ${_va.ifsc}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+            const SizedBox(height: 12),
+            TextField(
+              controller: amtCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Amount (₹)', border: OutlineInputBorder()),
+            ),
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: ElevatedButton(
+                onPressed: () async {
+                  final amt = double.tryParse(amtCtrl.text.trim()) ?? 0.0;
+                  if (amt <= 0) {
+                    _showSnack('Enter valid amount');
+                    return;
+                  }
+                  Navigator.pop(ctx);
+                  final ok = await _applyTransaction(
+                    category: 'VIRTUAL_VA',
+                    title: 'Virtual A/C Top-up (${_va.accountNumber})',
+                    amount: amt,
+                    txnType: 'CREDIT',
+                    deltaBalance: amt,
+                  );
+                  if (ok) _showSnack('₹${amt.toStringAsFixed(2)} credited');
+                },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: kSuccessGreen,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                child: const Text('Credit to Balance', style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openQrSheet() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(22),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('My MiXCOM Pay QR', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: kRoyalBlue)),
+            const SizedBox(height: 4),
+            Text('${_va.fullName} • ${_va.customerId}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: kSoftBg,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: kRoyalBlue.withOpacity(0.25)),
+              ),
+              child: Column(
+                children: [
+                  const Icon(Icons.qr_code_2, size: 132, color: kDeepBlue),
+                  const SizedBox(height: 6),
+                  Text(_va.upiId, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  Text('A/C: ${_va.accountNumber}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => _copyValue('UPI ID', _va.upiId),
+                    child: const Text('Copy UPI'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _openSendMoneySheet(initialMode: 'Bank / UPI');
+                    },
+                    style: ElevatedButton.styleFrom(backgroundColor: kRoyalBlue, foregroundColor: Colors.white),
+                    child: const Text('Scan & Pay'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final pages = [
-      _buildBankingTab(),
+      _buildHomeTab(),
       _buildGoldTab(),
       _buildHistoryTab(),
       _buildProfileTab(),
@@ -664,31 +915,66 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
 
     return Scaffold(
       body: SafeArea(child: pages[_tabIndex]),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tabIndex,
-        onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.account_balance), label: 'Banking'),
-          NavigationDestination(icon: Icon(Icons.savings_outlined), label: '24K Gold'),
-          NavigationDestination(icon: Icon(Icons.receipt_long_outlined), label: 'History'),
-          NavigationDestination(icon: Icon(Icons.account_circle_outlined), label: 'Profile'),
-        ],
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
+      floatingActionButton: FloatingActionButton(
+        onPressed: _openQrSheet,
+        backgroundColor: kRoyalBlue,
+        foregroundColor: Colors.white,
+        shape: const CircleBorder(),
+        child: const Icon(Icons.qr_code_scanner),
+      ),
+      bottomNavigationBar: BottomAppBar(
+        color: Colors.white,
+        shape: const CircularNotchedRectangle(),
+        notchMargin: 6,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceAround,
+          children: [
+            _NavItem(
+              icon: Icons.home_filled,
+              label: 'Home',
+              selected: _tabIndex == 0,
+              onTap: () => setState(() => _tabIndex = 0),
+            ),
+            _NavItem(
+              icon: Icons.savings_outlined,
+              label: '24K Gold',
+              selected: _tabIndex == 1,
+              onTap: () => setState(() => _tabIndex = 1),
+            ),
+            const SizedBox(width: 40),
+            _NavItem(
+              icon: Icons.receipt_long_outlined,
+              label: 'History',
+              selected: _tabIndex == 2,
+              onTap: () => setState(() => _tabIndex = 2),
+            ),
+            _NavItem(
+              icon: Icons.person_outline,
+              label: 'Profile',
+              selected: _tabIndex == 3,
+              onTap: () => setState(() => _tabIndex = 3),
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildBankingTab() {
+  Widget _buildHomeTab() {
     return ListView(
-      padding: const EdgeInsets.only(bottom: 24),
+      padding: const EdgeInsets.only(bottom: 84),
       children: [
+        // Top Brand & Balance Header (Presentation-inspired Royal Blue)
         Container(
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
           decoration: const BoxDecoration(
             gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
               colors: [kDeepBlue, kRoyalBlue],
             ),
+            borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -696,86 +982,116 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  Row(
                     children: [
-                      Text(
-                        _va.customerId,
-                        style: const TextStyle(color: kVipGold, fontWeight: FontWeight.w800, fontSize: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(color: kVipGold, borderRadius: BorderRadius.circular(6)),
+                        child: const Text('MX', style: TextStyle(fontWeight: FontWeight.w900, color: Colors.black, fontSize: 12)),
                       ),
-                      Text(
-                        _va.fullName,
-                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 20),
+                      const SizedBox(width: 8),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('MiXCOM Pay', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 17)),
+                          Text('${_va.fullName} • ${_va.customerId}', style: TextStyle(color: Colors.white.withOpacity(0.8), fontSize: 11)),
+                        ],
                       ),
                     ],
                   ),
-                  IconButton(
-                    onPressed: () => _refreshData(showToast: true),
-                    icon: const Icon(Icons.refresh, color: Colors.white),
+                  Row(
+                    children: [
+                      IconButton(
+                        onPressed: _openQrSheet,
+                        icon: const Icon(Icons.qr_code_2, color: Colors.white),
+                      ),
+                      IconButton(
+                        onPressed: () => _refreshData(showToast: true),
+                        icon: const Icon(Icons.refresh, color: Colors.white),
+                      ),
+                    ],
                   ),
                 ],
               ),
-              const SizedBox(height: 14),
-              Text(
-                'AVAILABLE BALANCE',
-                style: TextStyle(color: Colors.white.withOpacity(0.75), fontSize: 11),
-              ),
-              Text(
-                '₹ ${_walletBalance.toStringAsFixed(2)}',
-                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 28),
+              const SizedBox(height: 16),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.white.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: Colors.white.withOpacity(0.2)),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('CONNECTED BALANCE', style: TextStyle(color: Colors.white.withOpacity(0.75), fontSize: 11)),
+                        const SizedBox(height: 4),
+                        Text('₹ ${_walletBalance.toStringAsFixed(2)}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 25)),
+                        Text('Gold: ${_goldGrams.toStringAsFixed(4)} g', style: const TextStyle(color: kVipGold, fontWeight: FontWeight.bold, fontSize: 12)),
+                      ],
+                    ),
+                    ElevatedButton.icon(
+                      onPressed: _openAddMoneySheet,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: kVipGold,
+                        foregroundColor: Colors.black,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('Add Money', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
         ),
-        const SizedBox(height: 12),
+
+        const SizedBox(height: 14),
+
+        // Virtual Bank Account Card (Brand Virtual A/C + Eko Connected)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14),
           child: Card(
             color: Colors.white,
+            elevation: 0,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(15),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
-                        'My Virtual Bank Account',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: kRoyalBlue),
-                      ),
+                      const Text('Virtual Bank Account', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: kRoyalBlue)),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFE8F5E9),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          _va.status,
-                          style: const TextStyle(color: kSuccessGreen, fontWeight: FontWeight.bold, fontSize: 10),
-                        ),
+                        decoration: BoxDecoration(color: const Color(0xFFE8F5E9), borderRadius: BorderRadius.circular(6)),
+                        child: Text(_va.providerTag, style: const TextStyle(color: kSuccessGreen, fontWeight: FontWeight.bold, fontSize: 10)),
                       ),
                     ],
                   ),
                   const SizedBox(height: 8),
-                  Text('Account No: ${_va.accountNumber}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                  Text('IFSC Code: ${_va.ifsc}', style: const TextStyle(fontSize: 13)),
-                  Text('Virtual UPI ID: ${_va.upiId}', style: const TextStyle(fontSize: 13)),
-                  Text('Engine: ${_va.providerTag}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                  Text('A/C No: ${_va.accountNumber}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                  Text('IFSC: ${_va.ifsc}  •  UPI: ${_va.upiId}', style: const TextStyle(fontSize: 12, color: Colors.black87)),
                   const SizedBox(height: 10),
                   Row(
                     children: [
                       Expanded(
                         child: OutlinedButton(
-                          onPressed: () => _copyValue('Virtual Account No', _va.accountNumber),
+                          onPressed: () => _copyValue('Virtual A/C', _va.accountNumber),
                           child: const Text('Copy A/C', style: TextStyle(fontSize: 12)),
                         ),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: OutlinedButton(
-                          onPressed: () => _copyValue('Virtual UPI ID', _va.upiId),
+                          onPressed: () => _copyValue('Virtual UPI', _va.upiId),
                           child: const Text('Copy UPI', style: TextStyle(fontSize: 12)),
                         ),
                       ),
@@ -786,132 +1102,80 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
             ),
           ),
         ),
-        const SizedBox(height: 12),
+
+        const SizedBox(height: 14),
+
+        // Core Services Grid (Presentation-inspired Home Grid)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14),
           child: Card(
             color: Colors.white,
+            elevation: 0,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(15),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Add Money to Virtual Account',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: kRoyalBlue),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _topupCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(labelText: 'Amount (₹)', border: OutlineInputBorder()),
-                  ),
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 46,
-                    child: ElevatedButton(
-                      onPressed: () async {
-                        final amt = double.tryParse(_topupCtrl.text.trim()) ?? 0.0;
-                        if (amt <= 0) {
-                          _showSnack('Enter valid amount');
-                          return;
-                        }
-                        final ok = await _applyTransaction(
-                          category: 'VIRTUAL_VA',
-                          title: 'Virtual Account Top-up',
-                          amount: amt,
-                          txnType: 'CREDIT',
-                          deltaBalance: amt,
-                        );
-                        if (ok) _showSnack('₹$amt credited to account');
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: kSuccessGreen,
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  const Text('Payments & Services', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: kRoyalBlue)),
+                  const SizedBox(height: 14),
+                  GridView.count(
+                    crossAxisCount: 4,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    mainAxisSpacing: 12,
+                    crossAxisSpacing: 8,
+                    childAspectRatio: 0.85,
+                    children: [
+                      _ServiceTile(
+                        icon: Icons.send_to_mobile,
+                        label: 'Send\nMoney',
+                        color: kRoyalBlue,
+                        onTap: () => _openSendMoneySheet(initialMode: 'Bank / UPI'),
                       ),
-                      child: const Text('Credit to Wallet', style: TextStyle(fontWeight: FontWeight.bold)),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          child: Card(
-            color: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Connected Payments (Transfer / Recharge / BBPS)',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: kRoyalBlue),
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    children: ['Money Transfer', 'Recharge', 'BBPS'].map((kind) {
-                      return ChoiceChip(
-                        label: Text(kind, style: const TextStyle(fontSize: 11)),
-                        selected: _serviceKind == kind,
-                        onSelected: (_) => setState(() => _serviceKind = kind),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _targetCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Beneficiary A/C, Mobile, or Biller No',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _payAmtCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(labelText: 'Amount (₹)', border: OutlineInputBorder()),
-                  ),
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 46,
-                    child: ElevatedButton(
-                      onPressed: () async {
-                        final target = _targetCtrl.text.trim();
-                        final amt = double.tryParse(_payAmtCtrl.text.trim()) ?? 0.0;
-                        if (target.isEmpty || amt <= 0) {
-                          _showSnack('Enter details and amount');
-                          return;
-                        }
-                        final ok = await _applyTransaction(
-                          category: 'CONNECTED_PAY',
-                          title: '$_serviceKind ($target)',
-                          amount: amt,
-                          txnType: 'DEBIT',
-                          deltaBalance: -amt,
-                        );
-                        if (ok) {
-                          _targetCtrl.clear();
-                          _payAmtCtrl.clear();
-                          _showSnack('$_serviceKind completed');
-                        }
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: kBrandRed,
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      _ServiceTile(
+                        icon: Icons.smartphone,
+                        label: 'Phone\nRecharge',
+                        color: kBrandRed,
+                        onTap: () => _openServiceSheet('Phone Recharge', 'Mobile Number (10 digits)'),
                       ),
-                      child: const Text('Pay Now', style: TextStyle(fontWeight: FontWeight.bold)),
-                    ),
+                      _ServiceTile(
+                        icon: Icons.bolt,
+                        label: 'Electricity\nBBPS',
+                        color: const Color(0xFFF57C00),
+                        onTap: () => _openServiceSheet('Electricity Bill', 'Consumer / Biller Number'),
+                      ),
+                      _ServiceTile(
+                        icon: Icons.credit_card,
+                        label: 'Credit Card\nBill',
+                        color: const Color(0xFF00796B),
+                        onTap: () => _openServiceSheet('Credit Card Pay', 'Card / Reference Number'),
+                      ),
+                      _ServiceTile(
+                        icon: Icons.account_balance_wallet,
+                        label: 'Loan EMI\nPay',
+                        color: const Color(0xFF5E35B1),
+                        onTap: () => _openServiceSheet('Loan EMI Pay', 'Loan Account Number'),
+                      ),
+                      _ServiceTile(
+                        icon: Icons.card_giftcard,
+                        label: 'Gift\nVouchers',
+                        color: const Color(0xFFC2185B),
+                        onTap: () => _openServiceSheet('Gift Voucher', 'Voucher Code / Mobile'),
+                      ),
+                      _ServiceTile(
+                        icon: Icons.savings,
+                        label: '24K Digital\nGold',
+                        color: kVipGold,
+                        onTap: () => setState(() => _tabIndex = 1),
+                      ),
+                      _ServiceTile(
+                        icon: Icons.history,
+                        label: 'Passbook /\nHistory',
+                        color: kSuccessGreen,
+                        onTap: () => setState(() => _tabIndex = 2),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -923,8 +1187,11 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   }
 
   Widget _buildGoldTab() {
+    final buyCtrl = TextEditingController(text: '200');
+    final sellCtrl = TextEditingController(text: '0.01');
+
     return ListView(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 84),
       children: [
         Card(
           color: kRoyalBlue,
@@ -934,14 +1201,11 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('24K DIGITAL GOLD', style: TextStyle(color: kVipGold, fontWeight: FontWeight.w800, fontSize: 12)),
-                const SizedBox(height: 4),
+                const Text('24K DIGITAL GOLD VAULT', style: TextStyle(color: kVipGold, fontWeight: FontWeight.w800, fontSize: 12)),
+                const SizedBox(height: 6),
+                Text('${_goldGrams.toStringAsFixed(4)} g', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 26)),
                 Text(
-                  '${_goldGrams.toStringAsFixed(4)} g',
-                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 26),
-                ),
-                Text(
-                  'Rate: ₹${kGoldRatePerGram.toStringAsFixed(0)}/g • Wallet: ₹${_walletBalance.toStringAsFixed(2)}',
+                  'Live Rate: ₹${kGoldRatePerGram.toStringAsFixed(0)}/g • Balance: ₹${_walletBalance.toStringAsFixed(2)}',
                   style: TextStyle(color: Colors.white.withOpacity(0.85), fontSize: 12),
                 ),
               ],
@@ -960,7 +1224,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                 const Text('Buy 24K Gold', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: kRoyalBlue)),
                 const SizedBox(height: 10),
                 TextField(
-                  controller: _buyGoldCtrl,
+                  controller: buyCtrl,
                   keyboardType: TextInputType.number,
                   decoration: const InputDecoration(labelText: 'Amount in ₹', border: OutlineInputBorder()),
                 ),
@@ -970,7 +1234,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                   height: 46,
                   child: ElevatedButton(
                     onPressed: () async {
-                      final rupees = double.tryParse(_buyGoldCtrl.text.trim()) ?? 0.0;
+                      final rupees = double.tryParse(buyCtrl.text.trim()) ?? 0.0;
                       if (rupees <= 0) {
                         _showSnack('Enter valid ₹ amount');
                         return;
@@ -986,11 +1250,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                       );
                       if (ok) _showSnack('Bought ${grams.toStringAsFixed(4)}g 24K Gold');
                     },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: kBrandRed,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
+                    style: ElevatedButton.styleFrom(backgroundColor: kBrandRed, foregroundColor: Colors.white),
                     child: const Text('Buy Gold', style: TextStyle(fontWeight: FontWeight.bold)),
                   ),
                 ),
@@ -1010,7 +1270,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                 const Text('Sell 24K Gold', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: kRoyalBlue)),
                 const SizedBox(height: 10),
                 TextField(
-                  controller: _sellGoldCtrl,
+                  controller: sellCtrl,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
                   decoration: const InputDecoration(labelText: 'Grams to Sell (e.g. 0.01)', border: OutlineInputBorder()),
                 ),
@@ -1020,7 +1280,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                   height: 46,
                   child: OutlinedButton(
                     onPressed: () async {
-                      final grams = double.tryParse(_sellGoldCtrl.text.trim()) ?? 0.0;
+                      final grams = double.tryParse(sellCtrl.text.trim()) ?? 0.0;
                       if (grams <= 0) {
                         _showSnack('Enter valid grams');
                         return;
@@ -1036,7 +1296,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                       );
                       if (ok) _showSnack('Sold ${grams.toStringAsFixed(4)}g gold for ₹${rupees.toStringAsFixed(2)}');
                     },
-                    child: const Text('Sell Gold to Wallet', style: TextStyle(fontWeight: FontWeight.bold, color: kRoyalBlue)),
+                    child: const Text('Sell Gold to Balance', style: TextStyle(fontWeight: FontWeight.bold, color: kRoyalBlue)),
                   ),
                 ),
               ],
@@ -1052,7 +1312,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       return const Center(child: Text('No transactions yet.', style: TextStyle(color: Colors.grey)));
     }
     return ListView.separated(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 84),
       itemCount: _txns.length,
       separatorBuilder: (_, __) => const SizedBox(height: 10),
       itemBuilder: (_, idx) {
@@ -1063,7 +1323,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           child: ListTile(
             title: Text(t.title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-            subtitle: Text('${t.category} • ${t.refId}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+            subtitle: Text('${t.category} • ${t.refId} • ${t.status}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
             trailing: Text(
               '${isCredit ? '+' : '-'} ₹${t.amount.toStringAsFixed(2)}',
               style: TextStyle(
@@ -1080,7 +1340,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
 
   Widget _buildProfileTab() {
     return ListView(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 84),
       children: [
         Center(
           child: Container(
@@ -1131,6 +1391,81 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _ServiceTile extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  const _ServiceTile({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: color.withOpacity(0.12),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(icon, color: color, size: 22),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            label,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, height: 1.15),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NavItem extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _NavItem({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = selected ? kRoyalBlue : Colors.grey;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: c, size: 22),
+            Text(label, style: TextStyle(color: c, fontSize: 10, fontWeight: selected ? FontWeight.bold : FontWeight.normal)),
+          ],
+        ),
+      ),
     );
   }
 }
