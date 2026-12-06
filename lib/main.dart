@@ -8,7 +8,7 @@ import 'package:http/http.dart' as http;
 const String kBackendBaseUrl = 'https://bwowvsrcehixusbkhctv.supabase.co';
 const String kBackendPublicKey = 'sb_publishable_ohZfbMRrAR2GwR-GtytDhA_WZ0ZknTK';
 const String kDefaultCustomerId = 'MXC-300001';
-const double kGoldRatePerGram = 7850.0;
+const double kFallbackGoldRatePerGram = 7850.0;
 
 const Color kRoyalBlue = Color(0xFF1D3587);
 const Color kDeepBlue = Color(0xFF0E236B);
@@ -96,6 +96,55 @@ class CustomerBackend {
         'Content-Type': 'application/json',
       };
 
+  // Edge Function Gateway caller (/functions/v1/<routeSlug>)
+  static Future<(bool, Map<String, dynamic>)> invokeGateway(
+    String routeSlug,
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      final res = await http.post(
+        Uri.parse('$kBackendBaseUrl/functions/v1/$routeSlug'),
+        headers: _headers,
+        body: jsonEncode(payload),
+      );
+      Map<String, dynamic> decoded = {};
+      if (res.body.isNotEmpty) {
+        try {
+          final parsed = jsonDecode(res.body);
+          if (parsed is Map<String, dynamic>) decoded = parsed;
+        } catch (_) {}
+      }
+      final ok = res.statusCode >= 200 &&
+          res.statusCode < 300 &&
+          (decoded['success'] == null || decoded['success'] == true);
+      return (ok, decoded);
+    } catch (e) {
+      return (false, {'message': e.toString()});
+    }
+  }
+
+  static Future<double?> fetchGoldRatePerGram() async {
+    try {
+      final (ok, json) = await invokeGateway('oropocket-gold', {
+        'action': 'get_gold_rate',
+      });
+      if (!ok) return null;
+      final d1 = json['data'];
+      if (d1 is Map<String, dynamic>) {
+        final d2 = d1['data'];
+        final prices = d2 is Map<String, dynamic> ? d2['prices'] : d1['prices'];
+        if (prices is Map<String, dynamic> && prices['gold'] is Map<String, dynamic>) {
+          final gold = prices['gold'] as Map<String, dynamic>;
+          final rate = double.tryParse(
+            (gold['final_buy_price'] ?? gold['buy'] ?? kFallbackGoldRatePerGram).toString(),
+          );
+          if (rate != null && rate > 0) return rate;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   static Future<VirtualBankAccount> ensureVirtualAccount({
     required String customerId,
     required String fullName,
@@ -105,6 +154,20 @@ class CustomerBackend {
     const ifsc = 'ICIC0000104';
     final cleanHandle = customerId.toLowerCase().replaceAll('-', '');
     final upi = '$cleanHandle@mixcompay';
+
+    try {
+      await invokeGateway('eko-service', {
+        'action': 'ensure_virtual_account',
+        'customer_id': customerId,
+        'method': 'POST',
+        'payload': {
+          'phone': phone,
+          'virtual_account_no': vaNo,
+          'ifsc_code': ifsc,
+          'virtual_upi_id': upi,
+        },
+      });
+    } catch (_) {}
 
     try {
       await http.post(
@@ -547,6 +610,7 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
   int _tabIndex = 0;
   double _walletBalance = 0.0;
   double _goldGrams = 0.0;
+  double _goldRatePerGram = kFallbackGoldRatePerGram;
   late VirtualBankAccount _va;
   List<CustomerTxn> _txns = [];
 
@@ -577,6 +641,7 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
     );
     final (bal, grams) = await CustomerBackend.fetchWalletAndGold(widget.customerId);
     final txns = await CustomerBackend.fetchTxns(widget.customerId);
+    final liveRate = await CustomerBackend.fetchGoldRatePerGram();
 
     if (!mounted) return;
     setState(() {
@@ -584,10 +649,11 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
       _walletBalance = bal;
       _goldGrams = grams;
       _txns = txns;
+      if (liveRate != null && liveRate > 0) _goldRatePerGram = liveRate;
     });
 
     if (showToast) {
-      _showSnack('Synced with cloud');
+      _showSnack('Synced with cloud & API gateway');
     }
   }
 
@@ -598,6 +664,7 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
     required String txnType,
     required double deltaBalance,
     double deltaGoldGrams = 0.0,
+    String status = 'SUCCESS',
   }) async {
     final nextBal = _walletBalance + deltaBalance;
     final nextGold = _goldGrams + deltaGoldGrams;
@@ -614,6 +681,7 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
       title: title,
       amount: amount,
       txnType: txnType,
+      status: status,
     );
 
     setState(() {
@@ -634,6 +702,153 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
   void _copyValue(String label, String val) {
     Clipboard.setData(ClipboardData(text: val));
     _showSnack('$label copied');
+  }
+
+  // GPay-style Transaction Receipt Detail Sheet
+  void _showTxnReceiptSheet(CustomerTxn t) {
+    final isCredit = t.txnType.toUpperCase() == 'CREDIT';
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return Container(
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 42,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade300,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(height: 18),
+              CircleAvatar(
+                radius: 28,
+                backgroundColor: isCredit
+                    ? kSuccessGreen.withOpacity(0.12)
+                    : kBrandRed.withOpacity(0.12),
+                child: Icon(
+                  isCredit ? Icons.south_west : Icons.north_east,
+                  color: isCredit ? kSuccessGreen : kBrandRed,
+                  size: 28,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                t.title,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
+                  color: kRoyalBlue,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '${isCredit ? '+' : '-'} ₹${t.amount.toStringAsFixed(2)}',
+                style: TextStyle(
+                  fontSize: 30,
+                  fontWeight: FontWeight.w900,
+                  color: isCredit ? kSuccessGreen : kBrandRed,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE8F5E9),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.check_circle, size: 15, color: kSuccessGreen),
+                    const SizedBox(width: 5),
+                    Text(
+                      t.status,
+                      style: const TextStyle(
+                        color: kSuccessGreen,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 18),
+              const Divider(height: 1),
+              const SizedBox(height: 14),
+              _receiptRow('Reference ID', t.refId),
+              _receiptRow('Service Category', t.category),
+              _receiptRow('Transaction Type', t.txnType.toUpperCase()),
+              _receiptRow('Customer ID', _va.customerId),
+              _receiptRow('Virtual Account', _va.accountNumber),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => _copyValue('Transaction Ref ID', t.refId),
+                      icon: const Icon(Icons.copy, size: 16),
+                      label: const Text('Copy Ref ID'),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ElevatedButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: kRoyalBlue,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      child: const Text('Done', style: TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _receiptRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label, style: const TextStyle(fontSize: 13, color: Colors.grey)),
+          const SizedBox(width: 12),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: Colors.black87,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   void _openSendMoneySheet({String initialMode = 'Bank / UPI'}) {
@@ -701,6 +916,19 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
                       return;
                     }
                     Navigator.pop(ctx);
+                    final (_, resJson) = await CustomerBackend.invokeGateway('eko-service', {
+                      'action': 'connected_transfer',
+                      'customer_id': widget.customerId,
+                      'method': 'POST',
+                      'payload': {
+                        'mode': mode,
+                        'target': target,
+                        'ifsc_or_remarks': ifscOrHandleCtrl.text.trim(),
+                        'amount': amt,
+                        'virtual_account_no': _va.accountNumber,
+                      },
+                    });
+                    final apiMsg = (resJson['message'] ?? '').toString().trim();
                     final ok = await _applyTransaction(
                       category: 'SEND_MONEY',
                       title: '$mode → $target',
@@ -708,7 +936,9 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
                       txnType: 'DEBIT',
                       deltaBalance: -amt,
                     );
-                    if (ok) _showSnack('Sent ₹${amt.toStringAsFixed(2)} to $target');
+                    if (ok) {
+                      _showSnack(apiMsg.isNotEmpty ? apiMsg : 'Sent ₹${amt.toStringAsFixed(2)} to $target');
+                    }
                   },
                   style: ElevatedButton.styleFrom(
                     backgroundColor: kRoyalBlue,
@@ -725,7 +955,7 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
     );
   }
 
-  void _openServiceSheet(String title, String hint) {
+  void _openServiceSheet(String title, String hint, String actionName) {
     final numCtrl = TextEditingController();
     final amtCtrl = TextEditingController(text: '199');
 
@@ -765,6 +995,18 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
                     return;
                   }
                   Navigator.pop(ctx);
+                  final (_, resJson) = await CustomerBackend.invokeGateway('eko-service', {
+                    'action': actionName,
+                    'customer_id': widget.customerId,
+                    'method': 'POST',
+                    'payload': {
+                      'service': title,
+                      'consumer_ref': ref,
+                      'amount': amt,
+                      'virtual_account_no': _va.accountNumber,
+                    },
+                  });
+                  final apiMsg = (resJson['message'] ?? '').toString().trim();
                   final ok = await _applyTransaction(
                     category: title.toUpperCase().replaceAll(' ', '_'),
                     title: '$title • $ref',
@@ -772,7 +1014,9 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
                     txnType: 'DEBIT',
                     deltaBalance: -amt,
                   );
-                  if (ok) _showSnack('$title completed');
+                  if (ok) {
+                    _showSnack(apiMsg.isNotEmpty ? apiMsg : '$title completed');
+                  }
                 },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: kBrandRed,
@@ -965,7 +1209,6 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
     return ListView(
       padding: const EdgeInsets.only(bottom: 84),
       children: [
-        // Top Brand & Balance Header (Presentation-inspired Royal Blue)
         Container(
           padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
           decoration: const BoxDecoration(
@@ -1050,10 +1293,7 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
             ],
           ),
         ),
-
         const SizedBox(height: 14),
-
-        // Virtual Bank Account Card (Brand Virtual A/C + Eko Connected)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14),
           child: Card(
@@ -1102,10 +1342,7 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
             ),
           ),
         ),
-
         const SizedBox(height: 14),
-
-        // Core Services Grid (Presentation-inspired Home Grid)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14),
           child: Card(
@@ -1137,31 +1374,31 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
                         icon: Icons.smartphone,
                         label: 'Phone\nRecharge',
                         color: kBrandRed,
-                        onTap: () => _openServiceSheet('Phone Recharge', 'Mobile Number (10 digits)'),
+                        onTap: () => _openServiceSheet('Phone Recharge', 'Mobile Number (10 digits)', 'mobile_prepaid'),
                       ),
                       _ServiceTile(
                         icon: Icons.bolt,
                         label: 'Electricity\nBBPS',
                         color: const Color(0xFFF57C00),
-                        onTap: () => _openServiceSheet('Electricity Bill', 'Consumer / Biller Number'),
+                        onTap: () => _openServiceSheet('Electricity Bill', 'Consumer / Biller Number', 'electricity'),
                       ),
                       _ServiceTile(
                         icon: Icons.credit_card,
                         label: 'Credit Card\nBill',
                         color: const Color(0xFF00796B),
-                        onTap: () => _openServiceSheet('Credit Card Pay', 'Card / Reference Number'),
+                        onTap: () => _openServiceSheet('Credit Card Pay', 'Card / Reference Number', 'cc_bill'),
                       ),
                       _ServiceTile(
                         icon: Icons.account_balance_wallet,
                         label: 'Loan EMI\nPay',
                         color: const Color(0xFF5E35B1),
-                        onTap: () => _openServiceSheet('Loan EMI Pay', 'Loan Account Number'),
+                        onTap: () => _openServiceSheet('Loan EMI Pay', 'Loan Account Number', 'loan_repay'),
                       ),
                       _ServiceTile(
                         icon: Icons.card_giftcard,
                         label: 'Gift\nVouchers',
                         color: const Color(0xFFC2185B),
-                        onTap: () => _openServiceSheet('Gift Voucher', 'Voucher Code / Mobile'),
+                        onTap: () => _openServiceSheet('Gift Voucher', 'Voucher Code / Mobile', 'gift_voucher'),
                       ),
                       _ServiceTile(
                         icon: Icons.savings,
@@ -1205,7 +1442,7 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
                 const SizedBox(height: 6),
                 Text('${_goldGrams.toStringAsFixed(4)} g', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 26)),
                 Text(
-                  'Live Rate: ₹${kGoldRatePerGram.toStringAsFixed(0)}/g • Balance: ₹${_walletBalance.toStringAsFixed(2)}',
+                  'Live Rate: ₹${_goldRatePerGram.toStringAsFixed(2)}/g • Balance: ₹${_walletBalance.toStringAsFixed(2)}',
                   style: TextStyle(color: Colors.white.withOpacity(0.85), fontSize: 12),
                 ),
               ],
@@ -1239,7 +1476,17 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
                         _showSnack('Enter valid ₹ amount');
                         return;
                       }
-                      final grams = rupees / kGoldRatePerGram;
+                      final grams = rupees / _goldRatePerGram;
+                      final (_, resJson) = await CustomerBackend.invokeGateway('oropocket-gold', {
+                        'action': 'buy_gold',
+                        'method': 'POST',
+                        'payload': {
+                          'amount': rupees,
+                          'asset': 'gold',
+                          'mobile': widget.phone.isNotEmpty ? widget.phone : widget.customerId,
+                        },
+                      });
+                      final apiMsg = (resJson['message'] ?? '').toString().trim();
                       final ok = await _applyTransaction(
                         category: 'GOLD_BUY',
                         title: 'Buy 24K Gold (${grams.toStringAsFixed(4)}g)',
@@ -1248,7 +1495,9 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
                         deltaBalance: -rupees,
                         deltaGoldGrams: grams,
                       );
-                      if (ok) _showSnack('Bought ${grams.toStringAsFixed(4)}g 24K Gold');
+                      if (ok) {
+                        _showSnack(apiMsg.isNotEmpty ? apiMsg : 'Bought ${grams.toStringAsFixed(4)}g 24K Gold');
+                      }
                     },
                     style: ElevatedButton.styleFrom(backgroundColor: kBrandRed, foregroundColor: Colors.white),
                     child: const Text('Buy Gold', style: TextStyle(fontWeight: FontWeight.bold)),
@@ -1285,7 +1534,18 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
                         _showSnack('Enter valid grams');
                         return;
                       }
-                      final rupees = grams * kGoldRatePerGram;
+                      final rupees = grams * _goldRatePerGram;
+                      final (_, resJson) = await CustomerBackend.invokeGateway('oropocket-gold', {
+                        'action': 'sell_gold',
+                        'method': 'POST',
+                        'payload': {
+                          'grams': grams,
+                          'amount': rupees,
+                          'asset': 'gold',
+                          'mobile': widget.phone.isNotEmpty ? widget.phone : widget.customerId,
+                        },
+                      });
+                      final apiMsg = (resJson['message'] ?? '').toString().trim();
                       final ok = await _applyTransaction(
                         category: 'GOLD_SELL',
                         title: 'Sell 24K Gold (${grams.toStringAsFixed(4)}g)',
@@ -1294,7 +1554,13 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
                         deltaBalance: rupees,
                         deltaGoldGrams: -grams,
                       );
-                      if (ok) _showSnack('Sold ${grams.toStringAsFixed(4)}g gold for ₹${rupees.toStringAsFixed(2)}');
+                      if (ok) {
+                        _showSnack(
+                          apiMsg.isNotEmpty
+                              ? apiMsg
+                              : 'Sold ${grams.toStringAsFixed(4)}g gold for ₹${rupees.toStringAsFixed(2)}',
+                        );
+                      }
                     },
                     child: const Text('Sell Gold to Balance', style: TextStyle(fontWeight: FontWeight.bold, color: kRoyalBlue)),
                   ),
@@ -1320,16 +1586,45 @@ class _CustomerMainShellState extends State<CustomerMainShell> {
         final isCredit = t.txnType.toUpperCase() == 'CREDIT';
         return Card(
           color: Colors.white,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          child: ListTile(
-            title: Text(t.title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-            subtitle: Text('${t.category} • ${t.refId} • ${t.status}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
-            trailing: Text(
-              '${isCredit ? '+' : '-'} ₹${t.amount.toStringAsFixed(2)}',
-              style: TextStyle(
-                color: isCredit ? kSuccessGreen : kBrandRed,
-                fontWeight: FontWeight.w800,
-                fontSize: 14,
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: Colors.grey.shade200),
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => _showTxnReceiptSheet(t),
+            child: ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              leading: CircleAvatar(
+                backgroundColor: isCredit
+                    ? kSuccessGreen.withOpacity(0.12)
+                    : kBrandRed.withOpacity(0.12),
+                child: Icon(
+                  isCredit ? Icons.south_west : Icons.north_east,
+                  color: isCredit ? kSuccessGreen : kBrandRed,
+                  size: 20,
+                ),
+              ),
+              title: Text(t.title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+              subtitle: Text(
+                '${t.category} • ${t.refId} • ${t.status}',
+                style: const TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '${isCredit ? '+' : '-'} ₹${t.amount.toStringAsFixed(2)}',
+                    style: TextStyle(
+                      color: isCredit ? kSuccessGreen : kBrandRed,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 14,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  const Icon(Icons.chevron_right, size: 18, color: Colors.grey),
+                ],
               ),
             ),
           ),
