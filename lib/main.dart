@@ -85,8 +85,8 @@ class CustomerGoldRate {
 class CustomerServiceAction {
   final String id;
   final String title;
-  final String routeSlug; // 'eko-service' or 'oropocket-gold'
-  final String actionName; // 'connected_transfer', 'mobile_recharge', 'bbps_pay', etc.
+  final String routeSlug;
+  final String actionName;
   final String category;
   final IconData icon;
 
@@ -105,7 +105,7 @@ class CustomerTxn {
   final String category;
   final String title;
   final double amount;
-  final String txnType; // CREDIT or DEBIT
+  final String txnType;
   final String status;
 
   const CustomerTxn({
@@ -776,6 +776,152 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     _showSnack('$label copied');
   }
 
+  void _showTxnDetailSheet(CustomerTxn t) {
+    final isCredit = t.txnType.toUpperCase() == 'CREDIT';
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return Container(
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 42,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade300,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(height: 18),
+              CircleAvatar(
+                radius: 28,
+                backgroundColor: isCredit
+                    ? kSuccessGreen.withOpacity(0.12)
+                    : kBrandRed.withOpacity(0.12),
+                child: Icon(
+                  isCredit ? Icons.south_west : Icons.north_east,
+                  color: isCredit ? kSuccessGreen : kBrandRed,
+                  size: 28,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                t.title,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
+                  color: kRoyalBlue,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '${isCredit ? '+' : '-'} ₹${t.amount.toStringAsFixed(2)}',
+                style: TextStyle(
+                  fontSize: 30,
+                  fontWeight: FontWeight.w900,
+                  color: isCredit ? kSuccessGreen : kBrandRed,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE8F5E9),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.check_circle, size: 15, color: kSuccessGreen),
+                    const SizedBox(width: 5),
+                    Text(
+                      t.status,
+                      style: const TextStyle(
+                        color: kSuccessGreen,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 18),
+              const Divider(height: 1),
+              const SizedBox(height: 14),
+              _detailRow('Reference ID', t.refId),
+              _detailRow('Service Category', t.category),
+              _detailRow('Transaction Type', t.txnType.toUpperCase()),
+              _detailRow('Customer ID', _va.customerId),
+              _detailRow('Virtual Account', _va.accountNumber),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => _copyValue('Transaction Ref ID', t.refId),
+                      icon: const Icon(Icons.copy, size: 16),
+                      label: const Text('Copy Ref ID'),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ElevatedButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: kRoyalBlue,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      child: const Text('Done', style: TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _detailRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label, style: const TextStyle(fontSize: 13, color: Colors.grey)),
+          const SizedBox(width: 12),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: Colors.black87,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final pages = [
@@ -1228,16 +1374,45 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
         final isCredit = t.txnType.toUpperCase() == 'CREDIT';
         return Card(
           color: Colors.white,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          child: ListTile(
-            title: Text(t.title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-            subtitle: Text('${t.category} • ${t.refId}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
-            trailing: Text(
-              '${isCredit ? '+' : '-'} ₹${t.amount.toStringAsFixed(2)}',
-              style: TextStyle(
-                color: isCredit ? kSuccessGreen : kBrandRed,
-                fontWeight: FontWeight.w800,
-                fontSize: 14,
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: Colors.grey.shade200),
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => _showTxnDetailSheet(t),
+            child: ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              leading: CircleAvatar(
+                backgroundColor: isCredit
+                    ? kSuccessGreen.withOpacity(0.12)
+                    : kBrandRed.withOpacity(0.12),
+                child: Icon(
+                  isCredit ? Icons.south_west : Icons.north_east,
+                  color: isCredit ? kSuccessGreen : kBrandRed,
+                  size: 20,
+                ),
+              ),
+              title: Text(t.title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+              subtitle: Text(
+                '${t.category} • ${t.refId}',
+                style: const TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '${isCredit ? '+' : '-'} ₹${t.amount.toStringAsFixed(2)}',
+                    style: TextStyle(
+                      color: isCredit ? kSuccessGreen : kBrandRed,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 14,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  const Icon(Icons.chevron_right, size: 18, color: Colors.grey),
+                ],
               ),
             ),
           ),
